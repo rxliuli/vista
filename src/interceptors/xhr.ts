@@ -316,6 +316,27 @@ export const interceptXHR: Interceptor<FetchMiddleware> = function (
           this.#getMiddleware(origin),
         ])
       } catch (err) {
+        if (
+          !(err instanceof HTTPException) &&
+          super.readyState === XMLHttpRequest.DONE &&
+          super.status === 0
+        ) {
+          // network error: report the native XHR's status 0 and readyState 4
+          for (const type of [
+            'readystatechange',
+            'error',
+            'loadend',
+          ] as const) {
+            const event = new ProgressEvent(type)
+            this.#getOnHandler(type)?.call(this, event)
+            this.#listeners
+              .filter(([t]) => t === type)
+              .forEach(([_t, listener, _options]) => {
+                listener.call(this, event)
+              })
+          }
+          return
+        }
         if (err instanceof HTTPException) {
           this.#responseXHR = await responseToXHR(
             err.getResponse(),

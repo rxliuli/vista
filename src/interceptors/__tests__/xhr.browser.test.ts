@@ -730,4 +730,68 @@ describe('interceptXHR', () => {
       globalThis.XMLHttpRequest = RealXHR
     }
   })
+  // regression test: a network error must look the same with and without interception
+  it('reports a network error like the native XHR', async () => {
+    // nothing listens on port 1, and browsers refuse it outright
+    const url = 'http://localhost:1/'
+    function record() {
+      return new Promise<{
+        status: number
+        readyState: number
+        events: string[]
+      }>((resolve) => {
+        const events: string[] = []
+        const xhr = new XMLHttpRequest()
+        const done = () =>
+          resolve({ status: xhr.status, readyState: xhr.readyState, events })
+        const timer = setTimeout(done, 2000)
+        xhr.onreadystatechange = () =>
+          events.push(`onreadystatechange:${xhr.readyState}`)
+        xhr.onerror = () => events.push('onerror')
+        xhr.onloadend = () => {
+          events.push('onloadend')
+          clearTimeout(timer)
+          setTimeout(done)
+        }
+        for (const type of ['readystatechange', 'error', 'loadend']) {
+          xhr.addEventListener(type, () =>
+            events.push(
+              type === 'readystatechange' ? `${type}:${xhr.readyState}` : type,
+            ),
+          )
+        }
+        xhr.open('GET', url)
+        xhr.send()
+      })
+    }
+    const expected = [
+      'onreadystatechange:4',
+      'readystatechange:4',
+      'onerror',
+      'error',
+      'onloadend',
+      'loadend',
+    ]
+    const native = await record()
+    expect(native.status).toBe(0)
+    expect(native.readyState).toBe(4)
+    // vista defers open() to send(), so compare from readyState 4 on
+    const fromDone = (events: string[]) =>
+      events.slice(events.findIndex((e) => e.endsWith('readystatechange:4')))
+    expect(fromDone(native.events)).toEqual(expected)
+
+    const unIntercept = interceptXHR([
+      async (_c, next) => {
+        await next()
+      },
+    ])
+    try {
+      const intercepted = await record()
+      expect(intercepted.status).toBe(0)
+      expect(intercepted.readyState).toBe(4)
+      expect(fromDone(intercepted.events)).toEqual(expected)
+    } finally {
+      unIntercept()
+    }
+  })
 })
