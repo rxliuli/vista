@@ -98,6 +98,7 @@ export const interceptXHR: Interceptor<FetchMiddleware> = function (
     #async?: boolean
     #username?: string | null
     #password?: string | null
+    #opened = false
     #headers: Record<string, string> = {}
     #body?: Document | XMLHttpRequestBodyInit | null
 
@@ -133,6 +134,20 @@ export const interceptXHR: Interceptor<FetchMiddleware> = function (
       if (password !== undefined) {
         this.#password = password
       }
+      // the native open() is deferred to send(), so report OPENED here
+      const wasOpened = this.readyState === XMLHttpRequest.OPENED
+      this.#responseXHR = undefined
+      this.#opened = true
+      if (wasOpened) {
+        return
+      }
+      const event = new ProgressEvent('readystatechange')
+      this.#onreadystatechange?.call(this, event)
+      this.#listeners
+        .filter(([type]) => type === 'readystatechange')
+        .forEach(([_type, listener, _options]) => {
+          listener.call(this, event)
+        })
     }
 
     static #middlewares: FetchMiddleware[] = []
@@ -224,7 +239,10 @@ export const interceptXHR: Interceptor<FetchMiddleware> = function (
     }
 
     get readyState() {
-      return this.#responseXHR?.readyState ?? super.readyState
+      return (
+        this.#responseXHR?.readyState ??
+        (this.#opened ? XMLHttpRequest.OPENED : super.readyState)
+      )
     }
 
     get responseText() {
@@ -440,6 +458,7 @@ export const interceptXHR: Interceptor<FetchMiddleware> = function (
       if (this.#password !== undefined) {
         openArgs.push(this.#password)
       }
+      this.#opened = false
       super.open.apply(this, openArgs as any)
       for (const [name, value] of c.req.headers.entries()) {
         if (
@@ -498,7 +517,10 @@ export const interceptXHR: Interceptor<FetchMiddleware> = function (
         super.addEventListener.apply(this, [
           'readystatechange',
           (ev) => {
-            if (this.readyState === XMLHttpRequest.DONE) {
+            if (
+              this.readyState === XMLHttpRequest.DONE ||
+              this.readyState === XMLHttpRequest.OPENED
+            ) {
               return
             }
             this.#onreadystatechange?.call(this, ev as ProgressEvent)
