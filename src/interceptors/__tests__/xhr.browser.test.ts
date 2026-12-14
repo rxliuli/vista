@@ -765,6 +765,8 @@ describe('interceptXHR', () => {
       })
     }
     const expected = [
+      'onreadystatechange:1',
+      'readystatechange:1',
       'onreadystatechange:4',
       'readystatechange:4',
       'onerror',
@@ -775,10 +777,7 @@ describe('interceptXHR', () => {
     const native = await record()
     expect(native.status).toBe(0)
     expect(native.readyState).toBe(4)
-    // vista defers open() to send(), so compare from readyState 4 on
-    const fromDone = (events: string[]) =>
-      events.slice(events.findIndex((e) => e.endsWith('readystatechange:4')))
-    expect(fromDone(native.events)).toEqual(expected)
+    expect(native.events).toEqual(expected)
 
     const unIntercept = interceptXHR([
       async (_c, next) => {
@@ -789,7 +788,49 @@ describe('interceptXHR', () => {
       const intercepted = await record()
       expect(intercepted.status).toBe(0)
       expect(intercepted.readyState).toBe(4)
-      expect(fromDone(intercepted.events)).toEqual(expected)
+      expect(intercepted.events).toEqual(expected)
+    } finally {
+      unIntercept()
+    }
+  })
+  it('fires readystatechange on open like the native XHR', async () => {
+    // regression test: open() left readyState at 0 and fired nothing
+    const url = `${inject('serverUrl')}/todos/1`
+    async function record() {
+      const events: string[] = []
+      const xhr = new XMLHttpRequest()
+      xhr.onreadystatechange = () =>
+        events.push(`onreadystatechange:${xhr.readyState}`)
+      xhr.addEventListener('readystatechange', () =>
+        events.push(`readystatechange:${xhr.readyState}`),
+      )
+      xhr.open('GET', url)
+      events.push(`after open:${xhr.readyState}`)
+      xhr.open('GET', url)
+      xhr.abort()
+      events.push(`after abort:${xhr.readyState}`)
+      await new Promise((resolve) => {
+        xhr.onloadend = resolve
+        xhr.send()
+      })
+      return events
+    }
+    const opened = (events: string[]) => events.filter((e) => e.endsWith(':1'))
+    const native = await record()
+    expect(opened(native)).toEqual([
+      'onreadystatechange:1',
+      'readystatechange:1',
+      'after open:1',
+      'after abort:1',
+    ])
+
+    const unIntercept = interceptXHR([
+      async (_c, next) => {
+        await next()
+      },
+    ])
+    try {
+      expect(opened(await record())).toEqual(opened(native))
     } finally {
       unIntercept()
     }
